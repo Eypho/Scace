@@ -1,0 +1,1380 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
+  <title>VR Space Sandbox - Level 4 Perfected</title>
+  <style>
+    body { margin: 0; overflow: hidden; font-family: sans-serif; background: #000; touch-action: none;}
+    canvas { display: block; pointer-events: auto; touch-action: pan-x pan-y; }
+    #permissionon { position: absolute; top: 20px; left: 20px; padding: 10px; z-index: 10; }
+    #expedition-ui {
+      position: absolute;
+      bottom: 30px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(0, 0, 40, 0.85);
+      border: 1px solid #00f0ff;
+      padding: 15px 25px;
+      color: #fff;
+      border-radius: 8px;
+      display: none;
+      text-align: center;
+      box-shadow: 0 0 15px rgba(0, 240, 255, 0.4);
+      pointer-events: auto;
+      z-index: 100;
+    }
+    #expedition-ui button {
+      background: #00f0ff;
+      border: none;
+      padding: 8px 15px;
+      color: #000;
+      font-weight: bold;
+      border-radius: 4px;
+      cursor: pointer;
+      margin-top: 10px;
+      margin-right: 5px;
+      margin-left: 5px;
+    }
+    #land-btn {
+      background: #00ff66 !important;
+    }
+    #emergency-alert {
+      position: absolute;
+      top: 25%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: rgba(150, 0, 0, 0.85);
+      border: 2px solid #ff0000;
+      padding: 20px;
+      border-radius: 12px;
+      text-align: center;
+      display: none;
+      z-index: 200;
+      box-shadow: 0 0 25px #ff0000;
+      animation: pulse-bg 1s infinite alternate;
+    }
+    .flash-text {
+      color: #fff;
+      font-weight: bold;
+      font-size: 18px;
+      letter-spacing: 1px;
+      margin-bottom: 12px;
+    }
+    #stabilize-btn {
+      background: #fff;
+      color: #ff0000;
+      border: none;
+      padding: 10px 20px;
+      font-size: 14px;
+      font-weight: bold;
+      border-radius: 6px;
+      cursor: pointer;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+      animation: pulse-btn 0.5s infinite alternate;
+    }
+    @keyframes pulse-bg {
+      from { background: rgba(100, 0, 0, 0.75); box-shadow: 0 0 15px #bb0000; }
+      to { background: rgba(180, 0, 0, 0.95); box-shadow: 0 0 35px #ff0000; }
+    }
+    @keyframes pulse-btn {
+      from { transform: scale(1); }
+      to { transform: scale(1.05); }
+    }
+  </style>
+</head>
+<body>
+  <button id="permissionon">Разрешить доступ к сенсорам</button>
+  <div id="expedition-ui">
+    <div id="system-name">Исследование системы...</div>
+    <button id="land-btn" style="display: none;">Совершить десант</button>
+    <button id="leave-orbit-btn">Покинуть орбиту звезды</button>
+  </div>
+  <div id="emergency-alert">
+    <div class="flash-text">⚠️ ОПАСНОЕ СБЛИЖЕНИЕ С ТЕЛОМ ⚠️</div>
+    <button id="stabilize-btn">СТАБИЛИЗИРОВАТЬ ОРБИТАЛЬНОЕ ВРАЩЕНИЕ</button>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/build/three.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/three@0.132.2/examples/js/controls/DeviceOrientationControls.js"></script>
+  <script>
+    const CONFIG = {
+    MOVEMENT: { 
+      SPACE_SPEED: 660.0,    // 1. Межзвездный режим (был SPEED)
+      STAR_SPEED: 2.8,       // 2. Орбита звезды (был EXPEDITION_SPEED)
+      PLANET_SPEED: 0.3,     // 3. Орбита планеты (НОВОЕ)
+      SURFACE_SPEED: 0.05,   // 4. На поверхности
+      PLANET_EXIT_THRESHOLD: 12.8
+    },  
+      TOUCH: { RAD_PER_PX_X: 0.0055, RAD_PER_PX_Y: 0.0055, DAMPING: 0.92 },
+      BOX_SIZE: 14000.0,
+      GRAVITY_STAR: 4.0,
+      GRAVITY_PLANET: 0.16
+    };
+
+    let scene, renderer, camera, skySphere, starField, starsMaterial;
+    let yawNode, gyroSensor, controls;
+    
+    let dashActive = false;
+    let dashStart = new THREE.Vector3(), dashEnd = new THREE.Vector3(), dashTime = 0;
+    let dashType = 'normal'; 
+    const DASH_DURATION = 2.8;
+    const APPROACH_STAR_DURATION = 2.4; 
+    const PLANET_DASH_DURATION = 3.4; 
+    const APPROACH_TOPLANET_DURATION = 1.4; 
+    const APPROACH_TOSURFACE_DURATION= 1.4; 
+
+    // Состояния экспедиций
+    let isExpeditionMode = false;
+    let isPlanetExpeditionMode = false; 
+    let isSurfaceMode = false;
+    let isTransitioningToOrbit = false;
+    let currentSystemGroup = null;
+    let surfaceEnvironmentGroup = null;
+    let planetObjects = []; 
+    let moonObjects = []; 
+    let trackedPlanet = null; 
+    let surfaceLocalPos = new THREE.Vector3(); 
+
+    // Механика стабилизации орбит
+    let isOrbitStabilized = false;
+    let orbitTargetType = null; 
+    let orbitRadius = 0;
+    let orbitAngle = 0;
+    let orbitSpeed = 0.2;
+    
+    const permissionon = document.getElementById('permissionon');
+    const expeditionUi = document.getElementById('expedition-ui');
+    const leaveOrbitBtn = document.getElementById('leave-orbit-btn');
+    const landBtn = document.getElementById('land-btn');
+    const emergencyAlert = document.getElementById('emergency-alert');
+    const stabilizeBtn = document.getElementById('stabilize-btn');
+    
+    let permissionGranted = false;
+    let isPointerDown = false;
+    let isMovingForward = false;
+    let pointerStartX = 0, pointerStartY = 0; 
+    let lastTapTime = 0;
+    const DOUBLE_TAP_MS = 300;
+    let prevX = 0, prevY = 0;
+    let velYaw = 0, velPitch = 0;
+    let isSwiping = false, isMouseDown = false; 
+    let lastGyroQuat = new THREE.Quaternion();
+    let isFirstGyroUpdate = true;
+    const clock = new THREE.Clock();
+    const GALAXY_SETTINGS = {
+        coreBrightness: 1.5, nebulaBrightness: 0.8, diskThickness: 9.0,
+        starDensity: 0.015, starBrightness: 2.5, skyParallaxFactor: 0.00005
+    };
+    
+    
+    const skyMaterial = new THREE.ShaderMaterial({
+        side: THREE.BackSide,
+        uniforms: {
+            uPlayerPos: { value: new THREE.Vector3(0, 0, 0) },
+            uConfig: { value: [
+                GALAXY_SETTINGS.coreBrightness, GALAXY_SETTINGS.nebulaBrightness, GALAXY_SETTINGS.diskThickness,
+                GALAXY_SETTINGS.starDensity, GALAXY_SETTINGS.starBrightness, GALAXY_SETTINGS.skyParallaxFactor
+            ] }
+        },
+        vertexShader: `
+            varying vec3 vPos;
+            void main() { vPos = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+        `,
+        fragmentShader: `
+            varying vec3 vPos;
+            uniform vec3 uPlayerPos;
+            uniform float uConfig[6]; 
+            float hash(vec3 p) {
+                p = fract(p * vec3(443.8975, 397.2973, 491.1871));
+                p += dot(p.xyz, p.yzx + 19.19);
+                return fract(p.x * p.y * p.z);
+            }
+            void main() {
+                vec3 affectedPos = vPos - uPlayerPos * uConfig[5];
+                vec3 dir = normalize(affectedPos);
+                vec3 bgColor = vec3(0.005, 0.005, 0.015);
+                vec3 galaxyAxis = normalize(vec3(0.4, 0.8, 0.4));
+                vec3 galaxyCenterDir = normalize(vec3(-0.8, 0.4, 0.0)); 
+                float centerDot = max(0.0, dot(dir, galaxyCenterDir));
+                float thickness = mix(uConfig[2], uConfig[2] * 0.3, pow(centerDot, 2.0));
+                float galaxyBand = 1.0 - abs(dot(dir, galaxyAxis));
+                galaxyBand = pow(galaxyBand, thickness); 
+                float noise = hash(floor(dir * 40.0)) * 0.3 + hash(floor(dir * 90.0)) * 0.2;
+                vec3 nebulaColor = vec3(0.23, 0.11, 0.42) * galaxyBand * (uConfig[1] + noise);
+                vec3 galaxyCore = vec3(0.95, 0.55, 0.3) * pow(galaxyBand, 2.0) * pow(centerDot, 3.0) * uConfig[0];
+                vec3 starGrid = floor(dir * 500.0);
+                float starHash = hash(starGrid);
+                float starThreshold = 1.0 - (uConfig[3] + (galaxyBand * 0.012));
+                float shaderStar = 0.0;
+                if (starHash > starThreshold) {
+                    shaderStar = pow(hash(starGrid + vec3(5.0)), 5.0) * uConfig[4];
+                }
+                vec3 finalColor = bgColor + nebulaColor + galaxyCore + vec3(shaderStar);
+                gl_FragColor = vec4(finalColor, 1.0);
+            }
+        `
+    });
+    function createGiantTexture(type, baseColor) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256; canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    
+    ctx.fillStyle = '#' + baseColor.getHexString();
+    ctx.fillRect(0, 0, 256, 128);
+    
+    if (type === 'inferno') {
+        // Генерация лавовых озер/пятен для вулканических миров
+        const numSpots = 25 + Math.floor(Math.random() * 20);
+        for(let i = 0; i < numSpots; i++) {
+            let x = Math.random() * 256, y = Math.random() * 128;
+            let r = 4 + Math.random() * 16;
+            let tempColor = new THREE.Color(0xff3300).mix(baseColor, Math.random() * 0.4);
+            
+            ctx.globalAlpha = 0.3 + Math.random() * 0.5;
+            ctx.fillStyle = '#' + tempColor.getHexString();
+            ctx.beginPath();
+            ctx.arc(x, y, r, 0, Math.PI * 2);
+            ctx.fill();
+        }
+    } else {
+        // ВАШ СУЩЕСТВУЮЩИЙ КОД ДЛЯ ПОЛОС 'gas' И 'ice'
+        const numBands = type === 'gas' ? (8 + Math.floor(Math.random() * 12)) : (4 + Math.floor(Math.random() * 6));
+        for(let i = 0; i < numBands; i++) {
+            let y = Math.random() * 128;
+            let h = 1 + Math.random() * 17; 
+            let tempColor = baseColor.clone();
+            ctx.globalAlpha = 0.4 + Math.random() * 0.6; 
+            if (type === 'gas') {
+                tempColor.multiplyScalar(0.3 + Math.random() * 1.1);
+            } else {
+                tempColor.r += (Math.random() - 0.5) * 0.1;
+                tempColor.g += (Math.random() - 0.5) * 0.2; 
+                tempColor.b += Math.random() * 0.3; 
+            }
+            ctx.fillStyle = '#' + tempColor.getHexString();
+            ctx.fillRect(0, y, 256, h);
+        }
+    }
+    ctx.globalAlpha = 1.0;
+    return new THREE.CanvasTexture(canvas);
+}
+    function createRingTexture(ringColor) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256; canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, 256, 256);
+    
+    // РАНДОМ: Случайный шаг колец вместо фиксированного "+= 2" делает структуру щелей уникальной
+    for(let r = 40; r < 120; r += (1 + Math.floor(Math.random() * 4))) {
+        
+        // РАНДОМ: Плотность колец теперь тоже случайная (от 50% до 80% заполнения)
+        if(Math.random() > (0.2 + Math.random() * 0.3)) {
+            ctx.beginPath(); 
+            ctx.arc(128, 128, r, 0, Math.PI * 2);
+            
+            // ЯРКОСТЬ: Поднят минимальный и максимальный порог непрозрачности (было до 0.55, стало до 0.95)
+            let alpha = 0.3 + Math.random() * 0.69;
+            
+            // ЯРКОСТЬ и РАНДОМ: Множитель цвета теперь может разгонять яркость до 1.8 (эффект свечения)
+            let c = ringColor.clone().multiplyScalar(0.7 + Math.random() * 1.6);
+            
+            ctx.strokeStyle = `rgba(${Math.floor(c.r*255)}, ${Math.floor(c.g*255)}, ${Math.floor(c.b*255)}, ${alpha})`;
+            
+            // РАНДОМ: Ширина линий колец теперь варьируется сильнее (от 1 до 5 пикселей)
+            ctx.lineWidth = 1 + Math.random() * 6; 
+            ctx.stroke();
+        }
+    }
+    return new THREE.CanvasTexture(canvas);
+}
+    function createFogParticleTexture() {    // Текстура размытого туманного облачка зеленых dots
+        const canvas = document.createElement('canvas');
+        canvas.width = 64; canvas.height = 64;
+        const ctx = canvas.getContext('2d');
+        const grad = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+        grad.addColorStop(0, 'rgba(255, 255, 255, 1.0)');
+        grad.addColorStop(0.25, 'rgba(255, 255, 255, 0.5)');
+        grad.addColorStop(0.6, 'rgba(255, 255, 255, 0.15)');
+        grad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 64, 64);
+        return new THREE.CanvasTexture(canvas);
+    }
+    function init() {
+      scene = new THREE.Scene();
+
+      skySphere = new THREE.Mesh(new THREE.SphereGeometry(50000, 32, 32), skyMaterial);
+      scene.add(skySphere); 
+
+      const starsCount = 9000; 
+      const starsGeometry = new THREE.BufferGeometry();
+      const positions = new Float32Array(starsCount * 3);
+      const colors = new Float32Array(starsCount * 3);
+      const sizes = new Float32Array(starsCount);
+      const galaxyAxis = new THREE.Vector3(0.4, 0.8, 0.4).normalize();
+
+      for (let i = 0; i < starsCount; i++) {
+          let accepted = false;
+          const dir = new THREE.Vector3();
+          while (!accepted) {
+              const u = Math.random(), v = Math.random();
+              const theta = u * 2.0 * Math.PI, phi = Math.acos(2.0 * v - 1.0);
+              dir.set(Math.sin(phi) * Math.cos(theta), Math.sin(phi) * Math.sin(theta), Math.cos(phi));
+              const dot = dir.dot(galaxyAxis);
+              const galaxyBand = 1.0 - Math.abs(dot);
+              if (Math.random() < (0.3 + 0.7 * Math.pow(galaxyBand, 2.0))) accepted = true;
+          }
+
+          const distance = 1200 + Math.random() * 5500; 
+          positions[i * 3]     = dir.x * distance;
+          positions[i * 3 + 1] = dir.y * distance;
+          positions[i * 3 + 2] = dir.z * distance;
+
+          const colorRand = Math.random();
+          if (colorRand < 0.25) {
+              colors[i * 3] = 0.75; colors[i * 3 + 1] = 0.9; colors[i * 3 + 2] = 1.0; 
+          } else if (colorRand < 0.45) {
+              colors[i * 3] = 1.0;  colors[i * 3 + 1] = 0.85; colors[i * 3 + 2] = 0.6;
+          } else {
+              colors[i * 3] = 1.0;  colors[i * 3 + 1] = 1.0;  colors[i * 3 + 2] = 1.0; 
+          }
+          sizes[i] = 45.0 + Math.random() * 75.0;
+      }
+
+      starsGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      starsGeometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      starsGeometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+
+      starsMaterial = new THREE.ShaderMaterial({
+          uniforms: { uPlayerPos: { value: new THREE.Vector3(0, 0, 0) } },
+          vertexShader: `
+              uniform vec3 uPlayerPos;
+              attribute float aSize;
+              attribute vec3 color;
+              varying vec3 vColor;
+              void main() {
+                  vColor = color;
+                  float boxSize = ${CONFIG.BOX_SIZE.toFixed(1)};
+                  vec3 wrappedPos = mod(position - uPlayerPos + vec3(boxSize * 0.5), boxSize) - vec3(boxSize * 0.5) + uPlayerPos;
+                  vec4 mvPosition = modelViewMatrix * vec4(wrappedPos, 1.0);
+                  gl_PointSize = aSize * (260.0 / -mvPosition.z);
+                  gl_Position = projectionMatrix * mvPosition;
+              }
+          `,
+          fragmentShader: `
+              varying vec3 vColor;
+              void main() {
+                  float dist = length(gl_PointCoord - vec2(0.5));
+                  if (dist > 0.5) discard;
+                  gl_FragColor = vec4(vColor, smoothstep(0.5, 0.1, dist) * 0.85);
+              }
+          `,
+          transparent: true,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false
+      });
+
+      starField = new THREE.Points(starsGeometry, starsMaterial);
+      starField.frustumCulled = false;
+      scene.add(starField);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setPixelRatio(window.devicePixelRatio);
+      document.body.appendChild(renderer.domElement);
+
+      camera = new THREE.PerspectiveCamera(100, window.innerWidth / window.innerHeight, 0.001, 100800);
+      yawNode = new THREE.Object3D();
+      const pitchNode = new THREE.Object3D();
+      const gyroApplied = new THREE.Object3D();
+      
+      yawNode.add(pitchNode);
+      pitchNode.add(gyroApplied);
+      gyroApplied.add(camera);
+      scene.add(yawNode);
+
+      gyroSensor = new THREE.Object3D();
+      controls = new THREE.DeviceOrientationControls(gyroSensor);
+
+      const ambient = new THREE.AmbientLight(0x333344);
+      scene.add(ambient);
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      leaveOrbitBtn.addEventListener('click', exitExpedition);
+      landBtn.addEventListener('click', startSurfaceDescent);
+      stabilizeBtn.addEventListener('click', engageOrbitStabilization);
+
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        permissionon.style.display = 'block';
+        permissionon.addEventListener('click', () => {
+          DeviceOrientationEvent.requestPermission().then(state => { if (state === 'granted') start(); }).catch(console.error);
+        });
+      } else {
+        start();
+      }
+    }
+    function start() {
+      permissionGranted = true;
+      permissionon.style.display = 'none';
+      setupInput();
+      animate();
+    }
+    function setupInput() {
+        const el = renderer.domElement;
+        el.addEventListener("pointerdown", onPointerDown);
+        el.addEventListener("pointermove", onPointerMove);
+        el.addEventListener("pointerup", onPointerUp);
+    }
+    function onPointerDown(e) {
+        renderer.domElement.setPointerCapture(e.pointerId);
+        isPointerDown = true;
+        isMovingForward = true;
+        isOrbitStabilized = false; 
+        prevX = e.clientX; prevY = e.clientY;
+        pointerStartX = e.clientX; pointerStartY = e.clientY;
+        velYaw = 0; velPitch = 0;
+    }
+    function onPointerMove(e) {
+        if (!isPointerDown) return;
+        const dx = e.clientX - prevX;
+        const dy = e.clientY - prevY;
+        // ВСЕГДА С МИНУСОМ: Инверсия свайпа для идеального контроля
+        velYaw = -dx * CONFIG.TOUCH.RAD_PER_PX_X;
+        velPitch = -dy * CONFIG.TOUCH.RAD_PER_PX_Y;
+        applySwipeStep();
+        prevX = e.clientX; prevY = e.clientY;
+    }
+    function onPointerUp(e) {
+        isPointerDown = false;
+        isMovingForward = false;
+        
+        const moveDist = Math.hypot(e.clientX - pointerStartX, e.clientY - pointerStartY);
+        const isCleanClick = moveDist < 8;
+
+        const now = Date.now();
+        if (now - lastTapTime < DOUBLE_TAP_MS) {
+            lastTapTime = 0;
+            if (isTransitioningToOrbit) return;
+
+            isOrbitStabilized = false; 
+            dashStart.copy(yawNode.position);
+            const dir = new THREE.Vector3();
+            camera.getWorldDirection(dir).normalize();
+            
+//                  дальности рывков
+
+if (isSurfaceMode) {
+    dashEnd.copy(yawNode.position.clone().add(dir.multiplyScalar(0.55)));   // 0.5 — дальность деша на поверхности
+    dashType = 'surface_flight';
+} else if (isPlanetExpeditionMode) {
+    dashEnd.copy(yawNode.position.clone().add(dir.multiplyScalar(1.68)));   // 2.0 — дальность деша на орбите планеты (ДОПИСАНО)
+    dashType = 'planetary';
+} else if (isExpeditionMode) {
+    dashEnd.copy(yawNode.position.clone().add(dir.multiplyScalar(18.0)));   // 8.0 — дальность деша в системе звезды
+    dashType = 'planetary';
+} else {
+    dashEnd.copy(yawNode.position.clone().add(dir.multiplyScalar(2200)));  // 2200 — дальность межзвездного деша
+    dashType = 'normal';
+}
+
+            dashTime = 0;
+            dashActive = true;
+            return;
+        }
+        lastTapTime = now;
+
+        if (isCleanClick && !isTransitioningToOrbit) {
+            const mouse = new THREE.Vector2(
+                (e.clientX / window.innerWidth) * 2 - 1,
+               -(e.clientY / window.innerHeight) * 2 + 1
+            );
+            if (isExpeditionMode && !isPlanetExpeditionMode && !isSurfaceMode) {
+                trySelectPlanet(mouse);
+            } else if (!isExpeditionMode && !isSurfaceMode) {
+                trySelectStar(mouse);
+            }
+        }
+    }
+    function applySwipeStep() {
+      const swipeQuat = new THREE.Quaternion();
+      swipeQuat.setFromEuler(new THREE.Euler(velPitch, velYaw, 0, 'YXZ'));
+      camera.quaternion.multiply(swipeQuat);
+    }
+    function trySelectStar(mouseCoords) {
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera(mouseCoords, camera);
+        const ray = raycaster.ray;
+
+        const posAttr = starField.geometry.attributes.position;
+        const colorAttr = starField.geometry.attributes.color;
+        const pPos = yawNode.position;
+        const boxSize = CONFIG.BOX_SIZE;
+        const halfBox = boxSize * 0.5;
+
+        let closestStarIdx = -1;
+        let minRayDistanceSq = 800.0; 
+        const selectedWorldPos = new THREE.Vector3();
+        const selectedColor = new THREE.Color();
+
+        for (let i = 0; i < posAttr.count; i++) {
+            let sx = posAttr.getX(i), sy = posAttr.getY(i), sz = posAttr.getZ(i);
+
+            let wx = ((sx - pPos.x + halfBox) % boxSize + boxSize) % boxSize - halfBox + pPos.x;
+            let wy = ((sy - pPos.y + halfBox) % boxSize + boxSize) % boxSize - halfBox + pPos.y;
+            let wz = ((sz - pPos.z + halfBox) % boxSize + boxSize) % boxSize - halfBox + pPos.z;
+
+            const starGlobalPos = new THREE.Vector3(wx, wy, wz);
+            if (pPos.distanceTo(starGlobalPos) > 45000) continue;
+
+            const currentDistanceSq = ray.distanceSqToPoint(starGlobalPos);
+            if (currentDistanceSq < minRayDistanceSq) {
+                minRayDistanceSq = currentDistanceSq;
+                closestStarIdx = i;
+                selectedWorldPos.copy(starGlobalPos);
+                selectedColor.setRGB(colorAttr.getX(i), colorAttr.getY(i), colorAttr.getZ(i));
+            }
+        }
+
+        if (closestStarIdx !== -1) {
+            startExpeditionTo(selectedWorldPos, selectedColor, closestStarIdx);
+        }
+    }
+    function trySelectPlanet(mouseCoords) {
+        const raycaster = new THREE.Raycaster();
+        raycaster.setFromCamera(mouseCoords, camera);
+        
+        const meshes = planetObjects.map(p => p.mesh);
+        const intersects = raycaster.intersectObjects(meshes);
+        
+        if (intersects.length > 0) {
+            const hitMesh = intersects[0].object;
+            const targetPlanetData = planetObjects.find(p => p.mesh === hitMesh);
+            if (targetPlanetData) {
+                startPlanetExpedition(targetPlanetData);
+            }
+        }
+    }
+    function startPlanetExpedition(pObj) {
+        isTransitioningToOrbit = true;
+        isOrbitStabilized = false;
+        trackedPlanet = pObj;
+        
+        dashStart.copy(yawNode.position);
+        
+        const planetWorldPos = new THREE.Vector3();
+        pObj.mesh.getWorldPosition(planetWorldPos);
+        const approachDir = new THREE.Vector3().subVectors(yawNode.position, planetWorldPos).normalize();
+        
+        dashEnd.copy(planetWorldPos).addScaledVector(approachDir, pObj.size * 4.5 + 1.5);
+        
+        dashTime = 0;
+        dashType = 'to_planet';
+        dashActive = true;
+    }
+    function startSurfaceDescent() {
+        if (!trackedPlanet || isTransitioningToOrbit) return;
+        
+        isTransitioningToOrbit = true;
+        isOrbitStabilized = false;
+        landBtn.style.display = 'none';
+
+        dashStart.copy(yawNode.position);
+        
+        const planetWorldPos = new THREE.Vector3();
+        trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+        
+        const descentDir = new THREE.Vector3().subVectors(yawNode.position, planetWorldPos).normalize();
+        dashEnd.copy(planetWorldPos).addScaledVector(descentDir, trackedPlanet.size * 1.18); // Высота полета
+
+        dashTime = 0;
+        dashType = 'to_surface';
+        dashActive = true;
+    }
+    // Построение консистентного пирога атмосферы
+    function buildSurfaceEnvironment(planetColor, planetType) {
+        if (surfaceEnvironmentGroup) scene.remove(surfaceEnvironmentGroup);
+        
+        surfaceEnvironmentGroup = new THREE.Group();
+        scene.add(surfaceEnvironmentGroup);
+
+        const planetWorldPos = new THREE.Vector3();
+        trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+        surfaceEnvironmentGroup.position.copy(planetWorldPos);
+
+        const pSize = trackedPlanet.size;
+
+        // 1. РАЗДУТАЯ СФЕРА ТУМАНА (Атмосфера внизу, под игроком)
+        const fogGeo = new THREE.SphereGeometry(pSize * ((Math.random()*0.21)+1.09), 64, 64);
+        const fogMat = new THREE.ShaderMaterial({
+            side: THREE.DoubleSide,
+            uniforms: { uColor: { value: planetColor } },
+            vertexShader: `
+                varying vec3 vNormal;
+                varying vec3 vViewDir;
+                void main() {
+                    vNormal = normalize(normalMatrix * normal);
+                    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+                    vViewDir = normalize(-mvPos.xyz);
+                    gl_Position = projectionMatrix * mvPos;
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vNormal;
+                varying vec3 vViewDir;
+                uniform vec3 uColor;
+                void main() {
+                    float fresnel = pow(1.0 - max(0.0, dot(vNormal, vViewDir)), 2.5);
+                    gl_FragColor = vec4(mix(uColor, vec3(1.0), 0.2), fresnel * 0.75);
+                }
+            `,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+        const fogMesh = new THREE.Mesh(fogGeo, fogMat);
+        surfaceEnvironmentGroup.add(fogMesh);
+
+        // 2. ВЕРХНИЙ КУПОЛ ОБЛАКОВ С ПРОРЕХАМИ (Центрирован строго по планете, над игроком)
+        const cloudGeo = new THREE.SphereGeometry(pSize * 1.45, 40, 40);
+        const cloudMat = new THREE.ShaderMaterial({
+            precision: "highp", // 1. Форсируем высокую точность вычислений для three.js
+            side: THREE.BackSide,
+            uniforms: {
+                uColor: { value: planetColor },
+                uTime: { value: 0 },
+                uType: { value: planetType === 'gas' ? 1.0 : 0.0 }
+            },
+            vertexShader: `
+                precision highp float; // Для старых мобильных браузеров
+                varying vec3 vLocalPos;
+                void main() {
+                    vLocalPos = position; 
+                    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+                }
+            `,
+            fragmentShader: `
+                precision highp float;
+                uniform vec3 uColor;
+                uniform float uTime;
+                uniform float uType;
+                varying vec3 vLocalPos;
+        
+                // 1. Мобильно-стабильный целочисленный хэш (WebGL 2)
+                // Полностью исключает шахматку, так как не использует fract() от больших чисел.
+                float hash3D(vec3 p) {
+                    ivec3 ip = ivec3(floor(p));
+                    uvec3 q = uvec3(ip) * uvec3(1597334677U, 3817628729U, 954337421U);
+                    uint n = (q.x ^ q.y ^ q.z) * 1597334677U;
+                    return float(n) * (1.0 / 4294967296.0);
+                }
+        
+                float noise3D(vec3 p) {
+                    vec3 i = floor(p);
+                    vec3 f = fract(p);
+                    f = f * f * (3.0 - 2.0 * f);
+                    
+                    return mix(
+                        mix(mix(hash3D(i + vec3(0,0,0)), hash3D(i + vec3(1,0,0)), f.x),
+                            mix(hash3D(i + vec3(0,1,0)), hash3D(i + vec3(1,1,0)), f.x), f.y),
+                        mix(mix(hash3D(i + vec3(0,0,1)), hash3D(i + vec3(1,0,1)), f.x),
+                            mix(hash3D(i + vec3(0,1,1)), hash3D(i + vec3(1,1,1)), f.x), f.y), f.z
+                    );
+                }
+        
+                void main() {
+                    vec3 p = normalize(vLocalPos) * 8.0; 
+                    vec3 wind = vec3(uTime * 0.05, uTime * 0.02, uTime * 0.03);
+        
+                    float n = noise3D(p + wind);
+                    n += noise3D(p * 2.0 - wind * 0.5) * 0.5;
+                    n /= 1.5;
+        
+                    float cloudMask = smoothstep(0.35, 0.65, n);
+                    vec3 atmosColor = mix(uColor, vec3(1.0), 0.25);
+                    
+                    if(uType > 0.5) {
+                        // 2. ИСПРАВЛЕНИЕ ПОЛОС: убираем жесткие нули (0.0). 
+                        // Смещаем шум по реальным координатам сферы, чтобы не ломать энтропию хэша.
+                        vec3 bandsPos = vec3(vLocalPos.x * 2.0, vLocalPos.y * 15.0 + uTime * 0.2, vLocalPos.z * 2.0);
+                        float bands = noise3D(bandsPos);
+                        atmosColor = mix(atmosColor, vec3(0.9, 0.4, 0.1), bands * 0.5);
+                    }
+        
+                    gl_FragColor = vec4(atmosColor, cloudMask * 0.85);
+                }
+            `,
+        
+            transparent: true,
+            depthWrite: false
+        });
+
+
+        const cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
+        cloudMesh.name = "skyCloudsMesh";
+        surfaceEnvironmentGroup.add(cloudMesh);
+
+        // 3. ТУМАННЫЕ  ТОЧКИ (Увеличенные светящиеся маркеры ландшафта)
+        const gridCount = 40;
+        const gridGeo = new THREE.BufferGeometry();
+        const gridPos = new Float32Array(gridCount * 3);
+        const gridColors = new Float32Array(gridCount * 3);
+
+        const landingDirection = surfaceLocalPos.clone().normalize();
+
+        for(let i=0; i<gridCount; i++) {
+            let randomVector = new THREE.Vector3(
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2,
+                (Math.random() - 0.5) * 2
+            ).normalize();
+            
+            randomVector.lerp(landingDirection, 0.45).normalize();
+            randomVector.multiplyScalar(pSize); // На поверхности сферы
+
+            gridPos[i*3] = randomVector.x;
+            gridPos[i*3+1] = randomVector.y;
+            gridPos[i*3+2] = randomVector.z;
+
+            gridColors[i*3] = 0.3;
+            gridColors[i*3+1] = 1.0;
+            gridColors[i*3+2] = 0.2;
+        }
+        gridGeo.setAttribute('position', new THREE.BufferAttribute(gridPos, 3));
+        gridGeo.setAttribute('color', new THREE.BufferAttribute(gridColors, 3));
+
+        const gridMat = new THREE.PointsMaterial({
+            size: pSize * 0.212, // Значительно увеличенный размер
+            map: createFogParticleTexture(), // Текстура туманного диска
+            vertexColors: true,
+            transparent: true,
+            opacity: 0.95,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+        const surfaceGrid = new THREE.Points(gridGeo, gridMat);
+        surfaceEnvironmentGroup.add(surfaceGrid);
+    }
+    function engageOrbitStabilization() {
+        if (!currentSystemGroup || isOrbitStabilized) return;
+        emergencyAlert.style.display = 'none';
+
+        if (isPlanetExpeditionMode && trackedPlanet) {
+            orbitTargetType = 'planet';
+            const planetWorldPos = new THREE.Vector3();
+            trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+            
+            const toShip = new THREE.Vector3().subVectors(yawNode.position, planetWorldPos);
+            orbitRadius = Math.max(toShip.length(), trackedPlanet.size * 2.0); 
+            orbitAngle = Math.atan2(toShip.z, toShip.x);
+            orbitSpeed = 0.6 / orbitRadius; 
+            isOrbitStabilized = true;
+        } else if (isExpeditionMode) {
+            orbitTargetType = 'star';
+            const starPos = currentSystemGroup.position;
+            
+            const toShip = new THREE.Vector3().subVectors(yawNode.position, starPos);
+            orbitRadius = Math.max(toShip.length(), 14.0); 
+            orbitAngle = Math.atan2(toShip.z, toShip.x);
+            orbitSpeed = 1.5 / orbitRadius;
+            isOrbitStabilized = true;
+        }
+    }
+    function generateMoonsForPlanet(pObj) {
+        clearMoons();
+        if (pObj.type !== 'gas') return;
+
+        const moonCount = 2 + Math.floor(Math.random() * 4);
+        for(let i = 0; i < moonCount; i++) {
+            const moonSize = pObj.size * (0.08 + Math.random() * 0.08);
+            const moonGeo = new THREE.SphereGeometry(moonSize, 12, 12);
+            
+            const moonMat = new THREE.MeshStandardMaterial({
+                color: 0x8aa3a3,
+                roughness: 0.95,
+                metalness: 0.1
+            });
+            
+            const moonPivot = new THREE.Group();
+            pObj.pivot.add(moonPivot); 
+            
+            const moonMesh = new THREE.Mesh(moonGeo, moonMat);
+            moonPivot.add(moonMesh);
+
+            const orbitRadius = pObj.size * (2.2 + i * 0.8) + Math.random() * 0.4;
+            const angle = Math.random() * Math.PI * 2;
+            moonPivot.position.set(Math.cos(angle) * orbitRadius, (Math.random() - 0.5) * 0.2, Math.sin(angle) * orbitRadius);
+
+            moonObjects.push({
+                pivot: moonPivot,
+                mesh: moonMesh,
+                radius: orbitRadius,
+                speed: (0.1 + Math.random() * 0.2) * (Math.random() > 0.5 ? 1 : -1), 
+                angle: angle
+            });
+        }
+    }
+    function clearMoons() {
+        moonObjects.forEach(m => {
+            if (m.pivot.parent) m.pivot.parent.remove(m.pivot);
+        });
+        moonObjects = [];
+    }
+    function startExpeditionTo(starPos, starColor, index) {
+        isTransitioningToOrbit = true;
+        isOrbitStabilized = false;
+        
+        dashStart.copy(yawNode.position);
+        const approachDir = new THREE.Vector3().subVectors(yawNode.position, starPos).normalize();
+        
+        dashEnd.copy(starPos).addScaledVector(approachDir, 42); 
+        
+        dashTime = 0;
+        dashType = 'star';
+        dashActive = true; 
+
+// Оставляем создание группы
+currentSystemGroup = new THREE.Group();
+currentSystemGroup.position.copy(starPos);
+scene.add(currentSystemGroup);
+
+// Настройка двойной системы
+const isBinary = Math.random() > 0.5; // 40% шанс на двойную систему
+const sunGeo = new THREE.SphereGeometry(1.5, 32, 32);
+
+if (isBinary) {
+    // Первое солнце (смещено влево)
+    const sunMesh1 = new THREE.Mesh(sunGeo, new THREE.MeshBasicMaterial({ color: starColor }));
+    sunMesh1.position.set(-3.0, 0, 0);
+    currentSystemGroup.add(sunMesh1);
+
+    // Второе солнце (смещено вправо, другого оттенка)
+    const partnerColor = starColor.clone().multiplyScalar(1.85); // просто темнее на 15%
+partnerColor.offsetHSL(0.24, 0, 0); // сдвиг оттенка без изменения яркости
+    const sunMesh2 = new THREE.Mesh(new THREE.SphereGeometry(1.1, 32, 32), new THREE.MeshBasicMaterial({ color: partnerColor }));
+    sunMesh2.position.set(3.0, 0, 0);
+    currentSystemGroup.add(sunMesh2);
+    
+    // Заставим их медленно кружиться друг вокруг друга (запишем ссылку в группу)
+    currentSystemGroup.userData = { isBinary: true, rotationSpeed: 0.5 };
+} else {
+    // Обычное одиночное солнце
+    const sunMesh = new THREE.Mesh(sunGeo, new THREE.MeshBasicMaterial({ color: starColor }));
+    currentSystemGroup.add(sunMesh);
+    currentSystemGroup.userData = { isBinary: false };
+}
+
+
+        const coreGeo = new THREE.BufferGeometry();
+        coreGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0,0,0]), 3));
+
+        const coreMat = new THREE.ShaderMaterial({
+            uniforms: { 
+                uColor: { value: starColor },
+                uTime: { value: 0 }
+            },
+            vertexShader: `
+                void main() {
+                    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                    gl_PointSize = 180.0 * (260.0 / -mvPosition.z);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                uniform vec3 uColor;
+                uniform float uTime;
+                void main() {
+                    vec2 coord = gl_PointCoord - vec2(0.5);
+                    float dist = length(coord);
+                    if (dist > 0.5) discard;
+
+                    float angle = atan(coord.y, coord.x);
+                    float wave1 = sin(angle * 15.0 + uTime * 5.0) * 0.015;
+                    float wave2 = cos(angle * 18.0 - uTime * 3.5) * 0.01;
+                    float burningDist = dist + wave1 + wave2;
+
+                    float core = smoothstep(0.25, 0.0, dist);
+                    float rim = smoothstep(0.35, 0.46, burningDist) * smoothstep(0.5, 0.43, burningDist);
+
+                    vec3 finalColor = mix(uColor, vec3(1.0), core * 0.5);
+                    finalColor += uColor * rim * 3.0; 
+
+                    float alpha = smoothstep(0.49, 0.40, burningDist) + rim;
+                    gl_FragColor = vec4(finalColor, clamp(alpha, 0.0, 0.8));
+                }
+            `,
+            transparent: true,
+            blending: THREE.AdditiveBlending,
+            depthWrite: false
+        });
+
+        const corePoint = new THREE.Points(coreGeo, coreMat);
+        corePoint.name = "starCorePoint"; 
+        currentSystemGroup.add(corePoint);
+
+        const sunLight = new THREE.PointLight(starColor, 3.5, 300);
+        currentSystemGroup.add(sunLight);
+
+        planetObjects = [];
+        const planetCount = 2 + Math.floor(Math.random() * 3);
+        
+        const gasPalette = [new THREE.Color(0xd4a373), new THREE.Color(0xe26d5c), new THREE.Color(0xb5838d)];
+        const icePalette = [new THREE.Color(0x3a7dcf), new THREE.Color(0x76c7c0), new THREE.Color(0x98c1d9)];
+
+        for (let i = 0; i < planetCount; i++) {
+            const orbitRadius = 11 + (i * 6.5) + Math.random() * 2;
+            const size = 0.28 + Math.random() * 0.32; 
+            
+            const isGas = Math.random() > 0.5;
+            const planetType = isGas ? 'gas' : 'ice';
+            const randomBaseColor = isGas ? gasPalette[Math.floor(Math.random()*gasPalette.length)] : icePalette[Math.floor(Math.random()*icePalette.length)];
+            
+            const pTexture = createGiantTexture(planetType, randomBaseColor);
+            const planetGeo = new THREE.SphereGeometry(size, 64, 64);
+            
+            const planetMat = new THREE.ShaderMaterial({
+                uniforms: {
+                    uMap: { value: pTexture },
+                    uLightPos: { value: new THREE.Vector3(0,0,0) }, 
+                    uAtmosphereColor: { value: isGas ? new THREE.Color(0xffaa44) : new THREE.Color(0x00ffff) }
+                },
+                vertexShader: `
+                    varying vec2 vUv;
+                    varying vec3 vNormal;
+                    varying vec3 vMvPos;
+                    void main() {
+                        vUv = uv;
+                        vNormal = normalize(normalMatrix * normal);
+                        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+                        vMvPos = mvPos.xyz;
+                        gl_Position = projectionMatrix * mvPos;
+                    }
+                `,
+                fragmentShader: `
+                    varying vec2 vUv;
+                    varying vec3 vNormal;
+                    varying vec3 vMvPos;
+                    uniform sampler2D uMap;
+                    uniform vec3 uLightPos;
+                    uniform vec3 uAtmosphereColor;
+
+                    void main() {
+                        vec3 texColor = texture2D(uMap, vUv).rgb;
+                        vec3 sLight = normalize(uLightPos - vMvPos);
+                        float diffuse = max(0.15, dot(vNormal, sLight));
+
+                        vec3 viewDir = normalize(-vMvPos);
+                        float fresnel = pow(1.0 - max(0.0, dot(vNormal, viewDir)), 3.5);
+                        
+                        vec3 finalColor = texColor * diffuse + (uAtmosphereColor * fresnel * 0.65);
+                        gl_FragColor = vec4(finalColor, 1.0);
+                    }
+                `
+            });
+            
+            const planetPivot = new THREE.Group();
+            currentSystemGroup.add(planetPivot);
+            
+            const planetMesh = new THREE.Mesh(planetGeo, planetMat);
+            planetPivot.add(planetMesh);
+
+            if (Math.random() < 0.70) {
+                const innerR = size * (1.3 + Math.random() * 0.15);
+                const outerR = innerR + (size * (0.4 + Math.random() * 0.8)); 
+                
+                const ringGeo = new THREE.RingGeometry(innerR, outerR, 48);
+                const ringColor = Math.random() > 0.5 ? randomBaseColor.clone() : starColor.clone();
+                const rTexture = createRingTexture(ringColor);
+                
+                const ringMat = new THREE.MeshStandardMaterial({
+                  
+                    map: rTexture,
+                    blending: THREE.AdditiveBlending,
+                    depthWrite: false,
+                    side: THREE.DoubleSide,
+                    transparent: true,
+                    opacity: 0.8,
+                    roughness: 0.9
+                });
+                
+                const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+                ringMesh.rotation.x = Math.PI / 2;
+                ringMesh.rotation.y = (Math.random() - 0.5) * 0.25; 
+                planetPivot.add(ringMesh);
+            }
+
+            const angle = Math.random() * Math.PI * 2;
+            planetPivot.position.set(Math.cos(angle) * orbitRadius, 0, Math.sin(angle) * orbitRadius);
+
+            planetObjects.push({
+                pivot: planetPivot,
+                mesh: planetMesh,
+                radius: orbitRadius,
+                speed: (0.01 + Math.random() * 0.02) * (Math.random() > 0.5 ? 1 : -1), 
+                angle: angle,
+                type: planetType,
+                size: size,
+                color: randomBaseColor
+            });
+        }
+
+        document.getElementById('system-name').innerText = `Звездная система #${index}`;
+        leaveOrbitBtn.innerText = 'Покинуть орбиту звезды';
+        landBtn.style.display = 'none';
+    }
+    function exitExpedition() {
+        isOrbitStabilized = false;
+        emergencyAlert.style.display = 'none';
+
+        if (isSurfaceMode) {
+            if (surfaceEnvironmentGroup) {
+                scene.remove(surfaceEnvironmentGroup);
+                surfaceEnvironmentGroup = null;
+            }
+            isSurfaceMode = false;
+            isPlanetExpeditionMode = true;
+            landBtn.style.display = 'inline-block';
+            leaveOrbitBtn.innerText = 'Покинуть орбиту планеты';
+            if (trackedPlanet) {
+                document.getElementById('system-name').innerText = `Орбита: ${trackedPlanet.type === 'gas' ? 'Газовый гигант' : 'Ледяной гигант'}`;
+                const planetWorldPos = new THREE.Vector3();
+                trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+                //yawNode.position.copy(planetWorldPos).add(new THREE.Vector3(0, 0, trackedPlanet.size * 4.5 + 1.5));
+            }
+            return;
+        }
+
+        if (isPlanetExpeditionMode) {
+            clearMoons();
+            isPlanetExpeditionMode = false;
+            trackedPlanet = null;
+            landBtn.style.display = 'none';
+            document.getElementById('system-name').innerText = `Система звезды`;
+            leaveOrbitBtn.innerText = 'Покинуть орбиту звезды';
+            return;
+        }
+        
+        if (!isExpeditionMode) return;
+        isExpeditionMode = false;
+        expeditionUi.style.display = 'none';
+        landBtn.style.display = 'none';
+
+        if (currentSystemGroup) {
+            scene.remove(currentSystemGroup);
+            currentSystemGroup = null;
+        }
+        planetObjects = [];
+    }
+    function animate() {
+      if (!permissionGranted) return;
+      requestAnimationFrame(animate);
+
+      const dt = clock.getDelta();
+      controls.update();
+
+      if (isFirstGyroUpdate) {
+        lastGyroQuat.copy(gyroSensor.quaternion);
+        camera.quaternion.copy(lastGyroQuat);
+        isFirstGyroUpdate = false;
+      }
+      const deltaGyroQuat = lastGyroQuat.clone().invert().multiply(gyroSensor.quaternion);
+      camera.quaternion.multiply(deltaGyroQuat);
+      lastGyroQuat.copy(gyroSensor.quaternion);
+
+      if (!isSwiping && !isMouseDown) {
+        if (Math.abs(velYaw) > 1e-4 || Math.abs(velPitch) > 1e-4) {
+          velYaw *= CONFIG.TOUCH.DAMPING; velPitch *= CONFIG.TOUCH.DAMPING;
+          applySwipeStep();
+        }
+      }
+
+if (isMovingForward && !dashActive) {
+  const dir = new THREE.Vector3();
+  camera.getWorldDirection(dir);
+  
+  if (isSurfaceMode) {
+      // 4. Скорость на поверхности
+      surfaceLocalPos.addScaledVector(dir, CONFIG.MOVEMENT.SURFACE_SPEED * dt);
+  } else {
+      let currentSpeed = CONFIG.MOVEMENT.SPACE_SPEED; // 1. Скорость по умолчанию (Космос)
+      if (isPlanetExpeditionMode) {
+          currentSpeed = CONFIG.MOVEMENT.PLANET_SPEED; // 3. Скорость на орбите планеты
+      } else if (isExpeditionMode) {
+          currentSpeed = CONFIG.MOVEMENT.STAR_SPEED;   // 2. Скорость на орбите звезды
+      }
+      yawNode.position.addScaledVector(dir, currentSpeed * dt);
+  }
+}
+      // ПЛАНЕТАРНАЯ СИНХРОНИЗАЦИЯ СФЕРЫ АТМОСФЕРЫ И КОРАБЛЯ
+      if (isSurfaceMode && trackedPlanet) {
+          const planetWorldPos = new THREE.Vector3();
+          trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+          
+          // Плавно интерполируем текущую высоту к целевой со скоростью 0.5
+          let currentDist = surfaceLocalPos.length();
+          let targetDist = trackedPlanet.size * 1.08;
+          surfaceLocalPos.setLength(THREE.MathUtils.lerp(currentDist, targetDist, 0.5 * dt));
+          
+          yawNode.position.copy(planetWorldPos).add(surfaceLocalPos);
+          
+          if (surfaceEnvironmentGroup) {
+              surfaceEnvironmentGroup.position.copy(planetWorldPos);
+              
+              const clouds = surfaceEnvironmentGroup.getObjectByName("skyCloudsMesh");
+              if (clouds && clouds.material.uniforms) {
+                  clouds.material.uniforms.uTime.value = clock.getElapsedTime();
+              }
+          }
+      }
+
+      let showAlert = false;
+
+      if (currentSystemGroup && !dashActive && !isSurfaceMode) {
+        if (currentSystemGroup.userData && currentSystemGroup.userData.isBinary) {
+        currentSystemGroup.children.forEach(child => {
+            if(child.geometry && child.geometry.type === "SphereGeometry") {
+                child.position.applyAxisAngle(new THREE.Vector3(0, 1, 0), currentSystemGroup.userData.rotationSpeed * dt);
+            }
+        });
+    }
+          if (isOrbitStabilized) {
+              if (orbitTargetType === 'planet' && trackedPlanet) {
+                  const planetWorldPos = new THREE.Vector3();
+                  trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+                  
+                  orbitAngle += orbitSpeed * dt;
+                  yawNode.position.set(
+                      planetWorldPos.x + Math.cos(orbitAngle) * orbitRadius,
+                      planetWorldPos.y,
+                      planetWorldPos.z + Math.sin(orbitAngle) * orbitRadius
+                  );
+              } else if (orbitTargetType === 'star') {
+                  const starPos = currentSystemGroup.position;
+                  
+                  orbitAngle += orbitSpeed * dt;
+                  yawNode.position.set(
+                      starPos.x + Math.cos(orbitAngle) * orbitRadius,
+                      starPos.y,
+                      starPos.z + Math.sin(orbitAngle) * orbitRadius
+                  );
+              }
+          } else {
+              if (isPlanetExpeditionMode && trackedPlanet) {
+                  const planetWorldPos = new THREE.Vector3();
+                  trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+                  
+                  const pullVec = new THREE.Vector3().subVectors(planetWorldPos, yawNode.position);
+                  const currentDist = pullVec.length();
+
+                  if (currentDist < trackedPlanet.size * 2.2) showAlert = true;
+
+if (currentDist < 25.0 && currentDist > 0.1) {
+    // 1. Стандартная гравитация
+    const calculatedForce = CONFIG.GRAVITY_PLANET / (currentDist * 0.5 + 0.5);
+    pullVec.normalize().multiplyScalar(calculatedForce * dt);
+    yawNode.position.add(pullVec);
+
+    // 2. Орбитальное увлечение (движение вслед за планетой по орбите вокруг звезды)
+    // Вычисляем смещение планеты за этот кадр
+    const orbitalDeltaAngle = trackedPlanet.speed * dt;
+    const currentPlanetPos = new THREE.Vector3().copy(trackedPlanet.pivot.position);
+    const nextPlanetPos = new THREE.Vector3(
+        Math.cos(trackedPlanet.angle + orbitalDeltaAngle) * trackedPlanet.radius,
+        0,
+        Math.sin(trackedPlanet.angle + orbitalDeltaAngle) * trackedPlanet.radius
+    );
+    const planetMovementDelta = new THREE.Vector3().subVectors(nextPlanetPos, currentPlanetPos);
+    yawNode.position.add(planetMovementDelta); // Переносим игрока вслед за планетой
+
+    // 3. Осевое увлечение (вращение вокруг оси планеты)
+    // Шаг вращения совпадает со скоростью изменения p.mesh.rotation.y (0.2 * dt)
+    //const axialRotationAngle = 0.2 * dt; 
+    //let relativePos = new THREE.Vector3().subVectors(yawNode.position, planetWorldPos);
+    //relativePos.applyAxisAngle(new THREE.Vector3(0, 1, 0), axialRotationAngle);
+    //yawNode.position.copy(planetWorldPos).add(relativePos);
+}
+
+              } else if (isExpeditionMode) {
+                  const starPos = currentSystemGroup.position;
+                  const pullVec = new THREE.Vector3().subVectors(starPos, yawNode.position);
+                  const currentDist = pullVec.length();
+
+                  if (currentDist < 14.0) showAlert = true;
+
+                  if (currentDist < 100.0 && currentDist > 1.0) {
+                      const calculatedForce = CONFIG.GRAVITY_STAR / (currentDist * 0.2 + 1.0);
+                      pullVec.normalize().multiplyScalar(calculatedForce * dt);
+                      yawNode.position.add(pullVec);
+                  }
+              }
+          }
+      }
+
+      if (showAlert && !isOrbitStabilized) {
+          emergencyAlert.style.display = 'block';
+      } else {
+          emergencyAlert.style.display = 'none';
+      }
+
+      // ТАЙМИНГИ ДЕШЕЙ (ЗНАЧИТЕЛЬНО СОКРАЩЕНЫ)
+      if (dashActive) {
+        dashTime += dt;
+        
+        let currentDuration = DASH_DURATION;
+        if (dashType === 'star') currentDuration = APPROACH_STAR_DURATION;
+        if (dashType === 'planetary') currentDuration = PLANET_DASH_DURATION;
+        if (dashType === 'to_planet') currentDuration = APPROACH_TOPLANET_DURATION; 
+
+        if (dashType === 'to_surface') currentDuration = APPROACH_TOSURFACE_DURATION;
+        let t = dashTime / currentDuration;
+        if (t > 1) t = 1;
+
+        const pulse = Math.sin(t * Math.PI);
+        const fovBonus = (dashType === 'planetary' || dashType === 'to_planet' || dashType === 'to_surface') ? 22.0 : 45.0;
+        camera.fov = 100 + pulse * fovBonus;
+        camera.updateProjectionMatrix();
+        
+      if (dashType !== 'planetary' && dashType !== 'to_planet' && dashType !== 'to_surface') {
+            skyMaterial.uniforms.uConfig.value[0] = THREE.MathUtils.lerp(GALAXY_SETTINGS.coreBrightness, 12.0, pulse);
+            skyMaterial.uniforms.uConfig.value[1] = THREE.MathUtils.lerp(GALAXY_SETTINGS.nebulaBrightness, 4.5, pulse);
+            skyMaterial.uniforms.uConfig.value[2] = THREE.MathUtils.lerp(GALAXY_SETTINGS.diskThickness, 1.8, pulse);
+        }
+
+        if (dashType === 'to_surface' && trackedPlanet) {
+            const planetWorldPos = new THREE.Vector3();
+            trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+            const approachDir = new THREE.Vector3().subVectors(dashStart, planetWorldPos).normalize();
+            dashEnd.copy(planetWorldPos).addScaledVector(approachDir, trackedPlanet.size * 1.18);
+        }
+
+        let targetPos = new THREE.Vector3();
+        targetPos.lerpVectors(dashStart, dashEnd, t);
+        yawNode.position.copy(targetPos);
+
+        if (t >= 1) {
+            dashActive = false;
+            camera.fov = 100;
+            camera.updateProjectionMatrix();
+            
+            skyMaterial.uniforms.uConfig.value[0] = GALAXY_SETTINGS.coreBrightness;
+            skyMaterial.uniforms.uConfig.value[1] = GALAXY_SETTINGS.nebulaBrightness;
+            skyMaterial.uniforms.uConfig.value[2] = GALAXY_SETTINGS.diskThickness;
+            if (dashType === 'surface_flight' && trackedPlanet) {
+    const planetWorldPos = new THREE.Vector3();
+    trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+    
+    // Считаем, где мы оказались относительно центра планеты после дэша
+    let newSurfaceLocal = new THREE.Vector3().subVectors(yawNode.position, planetWorldPos);
+    
+    // ПРОВЕРКА ВЫЛЕТА: если расстояние больше 2.0 радиусов планеты — выбрасывает на орбиту
+    if (newSurfaceLocal.length() > trackedPlanet.size * 1.98) { 
+        exitExpedition(); // Автоматический выход в планетарный режим
+    } else {
+        // Если остались в пределах — фиксируем новую позицию (без телепорта назад)
+        surfaceLocalPos.copy(newSurfaceLocal);
+        //surfaceLocalPos.setLength(trackedPlanet.size * 1.08); // Удерживаем высоту десанта
+    }
+            }
+            if (dashType === 'star') {
+                isTransitioningToOrbit = false;
+                isExpeditionMode = true; 
+                expeditionUi.style.display = 'block';
+            }
+            
+            if (dashType === 'to_planet') {
+                isTransitioningToOrbit = false;
+                isPlanetExpeditionMode = true;
+                landBtn.style.display = 'inline-block';
+                leaveOrbitBtn.innerText = 'Покинуть орбиту планеты';
+                if (trackedPlanet) {
+                    document.getElementById('system-name').innerText = `Орбита: ${trackedPlanet.type === 'gas' ? 'Газовый гигант' : 'Ледяной мир'}`;
+                    generateMoonsForPlanet(trackedPlanet);
+                }
+            }
+
+            if (dashType === 'to_surface') {
+                isTransitioningToOrbit = false;
+                isPlanetExpeditionMode = false;
+                isSurfaceMode = true;
+                landBtn.style.display = 'none';
+                leaveOrbitBtn.innerText = 'Взлететь на орбиту';
+                if (trackedPlanet) {
+                    document.getElementById('system-name').innerText = `Поверхность: ${trackedPlanet.type === 'gas' ? 'Слои атмосферы' : 'Ледяной каньон'}`;
+                    const planetWorldPos = new THREE.Vector3();
+                    trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+                    surfaceLocalPos.subVectors(yawNode.position, planetWorldPos);
+                    buildSurfaceEnvironment(trackedPlanet.color, trackedPlanet.type);
+                }
+            }
+        }
+      }
+
+      if (currentSystemGroup && planetObjects.length > 0) {
+          planetObjects.forEach(p => {
+              if (!dashActive && !isSurfaceMode) {
+                  p.angle += p.speed * dt;
+                  p.pivot.position.set(Math.cos(p.angle) * p.radius, 0, Math.sin(p.angle) * p.radius);
+                  p.mesh.rotation.y += 0.2 * dt;
+              }
+              if(p.mesh.material.uniforms && p.mesh.material.uniforms.uLightPos) {
+                  const pWPos = new THREE.Vector3();
+                  p.mesh.getWorldPosition(pWPos);
+                  const sWPos = currentSystemGroup.position;
+                  const relativeLight = new THREE.Vector3().subVectors(sWPos, pWPos);
+                  p.mesh.material.uniforms.uLightPos.value.copy(relativeLight);
+              }
+          });
+      }
+
+      if (isPlanetExpeditionMode && moonObjects.length > 0) {
+          moonObjects.forEach(m => {
+              m.angle += m.speed * dt;
+              m.pivot.position.set(Math.cos(m.angle) * m.radius, 0, Math.sin(m.angle) * m.radius);
+              m.mesh.rotation.y += 0.6 * dt;
+          });
+      }
+
+      if (currentSystemGroup) {
+          const core = currentSystemGroup.getObjectByName("starCorePoint");
+          if (core && core.material.uniforms && core.material.uniforms.uTime) {
+              core.material.uniforms.uTime.value = clock.getElapsedTime();
+          }
+      }
+// --- АВТОМАТИЧЕСКИЙ ВЫХОД ИЗ РЕЖИМОВ ОТ РАССТОЯНИЯ (РАБОТАЕТ КАЖДЫЙ КАДР) ---
+if (!dashActive && trackedPlanet) {
+    const planetWorldPos = new THREE.Vector3();
+    trackedPlanet.mesh.getWorldPosition(planetWorldPos);
+
+    if (isSurfaceMode) {
+        // Если летим обычным ходом на поверхности и улетели слишком далеко
+        let distToPlanet = yawNode.position.distanceTo(planetWorldPos);
+        if (distToPlanet > trackedPlanet.size * 2.0) { 
+            exitExpedition(); // Выбрасывает на орбиту
+
+        }
+    } else if (isPlanetExpeditionMode) {
+        // Если летим на орбите планеты и отдалились на PLANET_EXIT_THRESHOLD (12.0)
+        let distToPlanet = yawNode.position.distanceTo(planetWorldPos);
+        
+        if (distToPlanet > trackedPlanet.size * CONFIG.MOVEMENT.PLANET_EXIT_THRESHOLD) {
+            exitExpedition(); // Мягко возвращаем в режим звезды (меняется скорость)
+
+        }
+    }
+}
+// -------------------------------------------------------------------------
+
+      skySphere.position.copy(yawNode.position);
+      skyMaterial.uniforms.uPlayerPos.value.copy(yawNode.position);
+      starsMaterial.uniforms.uPlayerPos.value.copy(yawNode.position); 
+
+      renderer.render(scene, camera);
+    }
+    init();
+  </script>
+</body>
+</html>
